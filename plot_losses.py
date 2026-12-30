@@ -6,22 +6,16 @@ Two panels:
   Left:  Char vs BPE — bits per character (BPC). Fair comparison.
   Right: Val loss by model size (Stage 4 size experiments).
 
-Note: val_bpc in comparison_log.csv is wrong (old bug).
-We recalculate BPC here:
+BPC values are read directly from comparison_log.csv:
   char: BPC = val_loss / ln(2)
-  BPE:  BPC = val_loss / (ln(2) * 3.41)  -- divide by compression ratio
+  BPE:  BPC = val_loss / (ln(2) * chars_per_token), chars_per_token = 3.4067
 """
 
-import os
 import csv
-import math
+import os
 import matplotlib.pyplot as plt
-import matplotlib.ticker as ticker
 
 os.makedirs("plots", exist_ok=True)
-
-LN2   = math.log(2)
-BPE_R = 3.41   # chars per BPE token, measured in train_bpe.py
 
 # ── Load comparison_log.csv ─────────────────────────────────
 char_steps, char_bpc = [], []
@@ -30,13 +24,13 @@ bpe_steps,  bpe_bpc  = [], []
 with open("comparison_log.csv") as f:
     for row in csv.DictReader(f):
         step = int(row["step"])
-        loss = float(row["val_loss"])
+        bpc  = float(row["val_bpc"])
         if row["model"] == "char":
             char_steps.append(step)
-            char_bpc.append(loss / LN2)
+            char_bpc.append(bpc)
         else:
             bpe_steps.append(step)
-            bpe_bpc.append(loss / (LN2 * BPE_R))   # correct formula
+            bpe_bpc.append(bpc)
 
 # ── Load size experiment CSVs ───────────────────────────────
 def load_val(path):

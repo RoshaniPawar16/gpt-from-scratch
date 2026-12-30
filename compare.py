@@ -15,7 +15,7 @@ How to read the results:
     A BPE loss of 3.0 is predicting over a much harder distribution.
 
   Bits-per-character (BPC) IS comparable.
-    BPC = loss / ln(2) * tokens_per_char
+    BPC = loss / (ln(2) * chars_per_token)  [equivalently: (loss / ln(2)) * tokens_per_char]
     This normalizes both models to the same unit: bits needed to
     predict one character of the original text.
 

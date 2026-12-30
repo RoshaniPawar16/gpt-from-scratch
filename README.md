@@ -61,39 +61,30 @@ And in my boy?
 
 ### Stage 5 — BPE on mixed corpus (2k steps)
 
-Real words from the training corpus — books, song lyrics, news. Reads like hip-hop lyrics most of the time, which is what the corpus is dominated by. Coherence breaks down after a few lines.
+Real words from the training corpus — books, song lyrics, news. Coherence breaks down after a few lines (clean excerpt from the mixed-corpus run; explicit lines from the raw lyrics split omitted).
 
 ```
 Apppedin'
 Ing also past people, I took 'til what I'm just ball
 If you as hard, you was gone about I try, I got scrable
 Tell me, I'm so right now I took
-By rap, still smoking a broad ain't born one
-I just a ghetto shots on green where the Jang
-
-[ Nas]
-Give me no other bills of y'all that nigga will shit
-Get her, it sing my Houstons for busing
 ```
 
 BPE generates real vocabulary words. Char model sounds smoother because it can blend styles more fluidly at the character level.
 
-## What's next
-- Stage 5: Train on mixed corpus — screenplays, song lyrics, news articles.
-- Option C: Compare BPE tokenizer vs char tokenizer on same corpus.
-
 ## Files
 - `bigram.py` — Stage 1, bigram model
 - `transformer.py` — Stage 3, full GPT
-- `download_corpus.py` — Stage 5, pulls books/lyrics/news from HuggingFace
-- `train_bpe.py` — Stage 5, trains BPE tokenizer on corpus
-- `compare.py` — Stage 5, trains char and BPE models and compares
-- `plot_attention.py` — attention weight heatmap from Stage 3 checkpoint
-- `diagram.py` — generates the pipeline diagram
-- `diagram.png` / `diagram.svg` — pipeline diagram
+- `download_corpus.py` — Stage 5, builds mixed corpus from Gutenberg books, song lyrics, and news via HuggingFace
+- `train_bpe.py` — Stage 5, trains 8,000-token ByteLevel BPE tokenizer on corpus
+- `compare.py` — Stage 5, trains char and BPE models and logs BPC comparison to `comparison_log.csv`
+- `plot_losses.py` — plots BPC and Stage 4 model-size validation curves (`plots/loss_curves.png`)
+- `plot_attention.py` — attention weight heatmap from Stage 3 checkpoint (`plots/attention.png`)
+- `get_samples.py` — generates Stage 1 and Stage 3 sample outputs
+- `diagram.py` — generates `diagram.png` / `diagram.svg`
 
 ### Stage 5 — BPE vs Char tokenizer on mixed corpus
-Corpus: books (Gutenberg), song lyrics, news articles. ~20MB, ~5M chars.
+Corpus: books (Gutenberg), song lyrics, news articles. ~21.4 MB, 22.4M chars (`6.59M` BPE tokens, `3.41` chars/token).
 
 | Metric | Char | BPE |
 |---|---|---|
@@ -103,15 +94,15 @@ Corpus: books (Gutenberg), song lyrics, news articles. ~20MB, ~5M chars.
 | context (chars) | 128 | 436 |
 | tok/s | not recorded | not recorded |
 
-BPE wins by 18% on BPC. Consistent from step 500 onward, not a fluke.
+BPE wins by 18% on BPC (`2.04` vs `2.49` at step 5000, computed as `val_loss / (ln(2) * chars_per_token)` — see `comparison_log.csv`). Consistent from step 500 onward, not a fluke.
 
 ![Loss curves](plots/loss_curves.png)
 
 What I learned:
 - Raw val_loss is misleading across tokenizers. BPC is the honest metric.
-- The context window advantage is real and intentional — that's what you 
+- The context window advantage is real and intentional — that's what you
   actually get with BPE in practice.
-- Char output sounds more fluent at surface level. BPE generates real words 
+- Char output sounds more fluent at surface level. BPE generates real words
   but loses coherence over longer spans.
 - We trained BPE fresh on this corpus. A pre-trained modern tokenizer
   on historical text would fragment rare words worse.
