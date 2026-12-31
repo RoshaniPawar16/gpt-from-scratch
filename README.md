@@ -101,11 +101,24 @@ BPE won by 18% on BPC (`2.04` vs `2.49` at step 5000, computed as `val_loss / (l
 
 ![Loss curves](plots/loss_curves.png)
 
-What I learned (including two flaws caught in the original comparison):
+What I learned (including two flaws caught and re-tested):
 - Raw `val_loss` is misleading across tokenizers. BPC is the honest metric.
 - The context window advantage is real — that's what you get with BPE in practice.
-- **Confound 1 (data budget):** running both models for 5,000 steps meant BPE saw `3.41x` more raw text characters than Char, and had ~4.1M extra embedding/head parameters.
-- **Confound 2 (domain split):** `download_corpus.py` writes `<<<BOOKS>>>`, `<<<LYRICS>>>`, and `<<<NEWS>>>` in sequence, so a flat 90/10 slice put 100% of validation inside `NEWS`. `compare.py` now splits each section 90/10 and defaults to `--budget equal_chars` with `tok/s` logged.
+- **Confound 1 (data budget):** running both models for 5,000 steps meant BPE saw `3.41x` more raw text characters than Char, and had ~4.1M extra embedding/head parameters (`7.29M` vs `3.24M` total).
+- **Confound 2 (domain split):** `download_corpus.py` writes `<<<BOOKS>>>`, `<<<LYRICS>>>`, and `<<<NEWS>>>` in sequence, so a flat 90/10 slice put 100% of validation inside `NEWS`.
+
+**Controlled re-run (`comparison_equal_chars.csv`):** stratified 90/10 split per source section (`BOOKS`, `LYRICS`, `NEWS`) and matched raw characters seen (`~8.19M` chars each; `compare.py --budget equal_chars --steps 2000 --out comparison_equal_chars.csv`):
+
+| Metric | Char (2,000 steps) | BPE (573 steps) |
+|---|---:|---:|
+| chars seen | 8,192,000 | 8,185,256 |
+| params | 3,238,496 | 7,293,248 |
+| val_loss (raw) | 1.7535 | 5.5182 |
+| val_bpc (comparable) | 2.5297 | **2.2827** |
+| compression (chars/tok) | 1.00 | 3.49 |
+| throughput | 52,999 tok/s (~53k chars/s) | 37,244 tok/s (~130k chars/s) |
+
+At equal characters seen, **BPE still wins on BPC by 9.8%** (`2.2827` vs `2.5297`) in 3.5x fewer optimizer steps and at 2.4x higher character throughput — confirming the original 18% gap was real in direction but inflated by the unequal data budget.
 
 ## What the attention heads actually do
 

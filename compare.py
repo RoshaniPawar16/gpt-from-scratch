@@ -45,6 +45,7 @@ parser.add_argument(
     help="equal_chars matches raw text characters seen; equal_steps runs max_iters for both.",
 )
 parser.add_argument("--steps", type=int, default=5000, help="Steps for char model (or both in equal_steps mode)")
+parser.add_argument("--out", default="comparison_log.csv", help="CSV output path")
 args = parser.parse_args()
 
 # ---- Hyperparameters (identical for both models) ----
@@ -342,7 +343,7 @@ rows_bpe   = train("bpe", model_bpe, train_bpe_data, val_bpe_data, bpe_compressi
 # ==============================================================
 # SAVE LOG
 # ==============================================================
-log_path = "comparison_log.csv"
+log_path = args.out
 all_rows = rows_char + rows_bpe
 with open(log_path, "w", newline="") as f:
     writer = csv.DictWriter(
@@ -364,7 +365,7 @@ def final_val(rows):
     return rows[-1]["val_loss"]
 
 print("\n" + "="*60)
-print("FINAL COMPARISON (step 5000)")
+print(f"FINAL COMPARISON (budget={args.budget}, char={char_steps} steps, bpe={bpe_steps} steps)")
 print("="*60)
 print(f"\n{'Metric':<30} {'Char':>10} {'BPE':>10}")
 print("-" * 52)
