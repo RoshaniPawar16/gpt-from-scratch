@@ -39,8 +39,11 @@ print(f"Using device: {device}")
 
 torch.manual_seed(1337)  # Reproducibility.
 
+from pathlib import Path
+ROOT = Path(__file__).resolve().parent.parent
+
 # ---- Load data ----
-with open("shakespeare.txt", "r", encoding="utf-8") as f:
+with open(ROOT / "data" / "shakespeare.txt", "r", encoding="utf-8") as f:
     text = f.read()
 
 print(f"Total characters in dataset: {len(text):,}")

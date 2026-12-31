@@ -12,9 +12,9 @@ Uses stdlib unittest so tests run with either ``python -m unittest`` or ``pytest
 import unittest
 import torch
 
-from model import ModelConfig, ModernGPT, build_optimizers
-from posttrain_grpo import compute_sft_batch, group_advantages, verifiable_reward
-from quantize_bench import Int8Linear, model_weight_bytes, quantize_model_int8
+from src.model import ModelConfig, ModernGPT, build_optimizers
+from src.posttrain_grpo import compute_sft_batch, group_advantages, verifiable_reward
+from src.quantize_bench import Int8Linear, model_weight_bytes, quantize_model_int8
 
 
 def _tiny_cfg(**overrides) -> ModelConfig:

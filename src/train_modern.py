@@ -20,10 +20,16 @@ import argparse
 import csv
 import json
 import math
+import sys
 import time
+from pathlib import Path
 import torch
 
-from model import ModelConfig, ModernGPT, build_optimizers
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.model import ModelConfig, ModernGPT, build_optimizers
 
 
 def get_device() -> torch.device:
@@ -50,7 +56,7 @@ def cosine_factor(step: int, warmup_steps: int, max_steps: int, min_ratio: float
     return min_ratio + 0.5 * (1.0 - min_ratio) * (1.0 + math.cos(math.pi * progress))
 
 
-def load_shakespeare(path: str = "shakespeare.txt"):
+def load_shakespeare(path: str | Path = ROOT / "data" / "shakespeare.txt"):
     with open(path, "r", encoding="utf-8") as f:
         text = f.read()
     chars = sorted(set(text))
@@ -317,15 +323,17 @@ def main():
         all_rows.extend(rows)
         summaries.append(summary)
 
-    with open("modern_benchmark.csv", "w", newline="") as f:
+    results_dir = ROOT / "results"
+    results_dir.mkdir(exist_ok=True)
+    with open(results_dir / "modern_benchmark.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(all_rows[0].keys()))
         writer.writeheader()
         writer.writerows(all_rows)
 
-    with open("modern_summary.json", "w") as f:
+    with open(results_dir / "modern_summary.json", "w") as f:
         json.dump({"device": str(device), "steps": args.steps, "results": summaries}, f, indent=2)
 
-    print("\nSaved modern_benchmark.csv and modern_summary.json")
+    print("\nSaved results/modern_benchmark.csv and results/modern_summary.json")
     for s in summaries:
         g = s["generation"]
         a = s["attention_sink_probe"]

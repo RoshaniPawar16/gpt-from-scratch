@@ -15,8 +15,11 @@ from torch.nn import functional as F
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
 import os
+from pathlib import Path
 
-os.makedirs("plots", exist_ok=True)
+ROOT = Path(__file__).resolve().parent.parent
+PLOTS = ROOT / "plots"
+PLOTS.mkdir(exist_ok=True)
 
 if torch.backends.mps.is_available():
     device = torch.device("mps")
@@ -24,7 +27,7 @@ else:
     device = torch.device("cpu")
 
 # ── Tokenizer ────────────────────────────────────────────────
-with open("shakespeare.txt", "r") as f:
+with open(ROOT / "data" / "shakespeare.txt", "r") as f:
     text = f.read()
 
 chars  = sorted(set(text))
@@ -123,7 +126,7 @@ class TransformerLM(nn.Module):
 # ── Load checkpoint ───────────────────────────────────────────
 print("Loading checkpoint...")
 transformer = TransformerLM().to(device)
-ckpt = torch.load("checkpoints/ckpt_005000.pt",
+ckpt = torch.load(ROOT / "checkpoints" / "ckpt_005000.pt",
                   map_location=device, weights_only=False)
 transformer.load_state_dict(ckpt["model"])
 transformer.eval()
@@ -204,6 +207,6 @@ fig.suptitle(
     fontsize=10, fontweight="bold", y=1.01,
 )
 
-plt.savefig("plots/attention.png", dpi=150, bbox_inches="tight",
+plt.savefig(PLOTS / "attention.png", dpi=150, bbox_inches="tight",
             facecolor="white")
 print("\nSaved: plots/attention.png")

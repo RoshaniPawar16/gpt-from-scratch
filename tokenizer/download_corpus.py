@@ -16,8 +16,11 @@ Filtering rules:
     The tokenizer should see the real data distribution.
 """
 
+from pathlib import Path
 import unicodedata
 from datasets import load_dataset
+
+ROOT = Path(__file__).resolve().parent.parent
 
 def normalize(text):
     """
@@ -31,7 +34,7 @@ def normalize(text):
     return ascii_bytes.decode("ascii")
 
 TARGET_BYTES = 7 * 1024 * 1024   # 7MB per source
-OUT_FILE     = "corpus.txt"
+OUT_FILE     = str(ROOT / "data" / "corpus.txt")
 MIN_LEN      = 100                # chars
 
 def stream_source(name, text_fn, target_bytes):

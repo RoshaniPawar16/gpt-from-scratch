@@ -10,7 +10,7 @@ MacBook, Apple Silicon, 8GB unified memory. MPS backend for PyTorch.
 
 ---
 
-## 1. Bigram baseline (`bigram.py`)
+## 1. Bigram baseline (`src/bigram.py`)
 
 Start with the smallest possible language model: a character-level lookup table with 65 characters and 4,225 parameters.
 
@@ -25,9 +25,9 @@ way av IFooubT:$zDusickns bokthaNIl-hiNRL:
 p, ?w elgne? gaise fre lbustselow!'dcus;
 ```
 
-## 2. Full transformer baseline (`transformer.py`, `plot_attention.py`)
+## 2. Full transformer baseline (`src/transformer.py`, `scripts/plot_attention.py`)
 
-To look further back than one character, I added token and position embeddings, causal self-attention, feed-forward layers, pre-LayerNorm, and residual connections on `shakespeare.txt`.
+To look further back than one character, I added token and position embeddings, causal self-attention, feed-forward layers, pre-LayerNorm, and residual connections on `data/shakespeare.txt`.
 
 - 12.7M parameters (`n_embd=512`, `n_head=8`, `n_layer=4`, `block_size=128`).
 - Val loss: `1.54` at 5k steps (train loss `1.18`, starting to overfit a 1MB file).
@@ -45,7 +45,7 @@ Nay, poosolate and brought under thou slander him
 And in my boy?
 ```
 
-![Pipeline diagram](diagram.png)
+![Pipeline diagram](plots/diagram.png)
 
 ### Checking what the attention heads do
 
@@ -61,21 +61,21 @@ None of the 32 heads are uniform. Every head pins at least one token hard to a s
 
 Limit hit here: a 128-character context window only covers about 25 words.
 
-## 3. Character vs BPE tokenization (`download_corpus.py`, `train_bpe.py`, `compare.py`)
+## 3. Character vs BPE tokenization (`tokenizer/download_corpus.py`, `tokenizer/train_bpe.py`, `tokenizer/compare.py`)
 
 To fit more text into the same 128-token block, I trained an 8,000-token byte-level BPE tokenizer on a 21.4 MB mixed corpus (Gutenberg books, song lyrics, news; 22.4M chars, ~3.4 to 3.5 chars/token).
 
 Raw `val_loss` cannot be compared across vocab sizes (96 classes vs 8,000 classes), so both models are compared in bits per character: `BPC = val_loss / (ln(2) * chars_per_token)`.
 
-First run (`comparison_log.csv`, 5,000 steps each, flat 90/10 split):
+First run (`results/comparison_log.csv`, 5,000 steps each, flat 90/10 split):
 - Char: raw `val_loss 1.73`, `val_bpc 2.49` (128-char context)
 - BPE: raw `val_loss 4.81`, `val_bpc 2.04` (436-char context, 18% lower BPC; `tok/s` was not logged)
 
 Two problems showed up when I audited that run:
 1. Running both models for 5,000 steps meant BPE saw 3.41x more raw text than Char and had ~4.1M extra embedding and output-head parameters (`7.29M` vs `3.24M`).
-2. `download_corpus.py` writes `<<<BOOKS>>>`, `<<<LYRICS>>>`, and `<<<NEWS>>>` in order, so a flat 90/10 split put all of validation inside news.
+2. `tokenizer/download_corpus.py` writes `<<<BOOKS>>>`, `<<<LYRICS>>>`, and `<<<NEWS>>>` in order, so a flat 90/10 split put all of validation inside news.
 
-I updated `compare.py` to split each source 90/10 and match raw characters seen (`comparison_equal_chars.csv`, ~8.19M chars each):
+I updated `tokenizer/compare.py` to split each source 90/10 and match raw characters seen (`results/comparison_equal_chars.csv`, ~8.19M chars each):
 
 | Metric | Char (2,000 steps) | BPE (573 steps) |
 |---|---:|---:|
@@ -97,13 +97,13 @@ If you as hard, you was gone about I try, I got scrable
 Tell me, I'm so right now I took
 ```
 
-Limit hit here: `transformer.py` still used a 2019 GPT-2 block (per-head Python loop, fixed 128-token position table, 8 KV heads, no KV cache, constant LR, unbounded Q/K logits).
+Limit hit here: `src/transformer.py` still used a 2019 GPT-2 block (per-head Python loop, fixed 128-token position table, 8 KV heads, no KV cache, constant LR, unbounded Q/K logits).
 
-## 4. Modern decoder block and Muon (`model.py`, `train_modern.py`)
+## 4. Modern decoder block and Muon (`src/model.py`, `src/train_modern.py`)
 
-`model.py` replaces each bottleneck in one shared module: batched `F.scaled_dot_product_attention`, RMSNorm, RoPE, SwiGLU (8/3 width), GQA (8 Q / 2 KV heads), QK-Norm, weight tying, KV cache (verified against full-sequence logits to `max_diff = 2.38e-7`), warmup + cosine LR, gradient clipping, and Muon (Newton-Schulz orthogonalized momentum on 2D hidden weights, AdamW on embeddings, norms, and head).
+`src/model.py` replaces each bottleneck in one shared module: batched `F.scaled_dot_product_attention`, RMSNorm, RoPE, SwiGLU (8/3 width), GQA (8 Q / 2 KV heads), QK-Norm, weight tying, KV cache (verified against full-sequence logits to `max_diff = 2.38e-7`), warmup + cosine LR, gradient clipping, and Muon (Newton-Schulz orthogonalized momentum on 2D hidden weights, AdamW on embeddings, norms, and head).
 
-Controlled 800-step run on `shakespeare.txt` (`n_embd=256`, `n_layer=4`, `block_size=128`, `batch_size=32`, MPS; full log in `modern_benchmark.csv` and `modern_summary.json`):
+Controlled 800-step run on `data/shakespeare.txt` (`n_embd=256`, `n_layer=4`, `block_size=128`, `batch_size=32`, MPS; full log in `results/modern_benchmark.csv` and `results/modern_summary.json`):
 
 | Config | Params | KV Cache (fp16) | Train Loss | Val Loss | Val BPC | Train tok/s | Time | Gen tok/s (no cache -> cache) | Mean Pos-0 Attn |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -122,14 +122,14 @@ What the numbers show:
 
 Limit hit here: next-token pretraining only copies surface patterns. It does not optimize for exact answers.
 
-## 5. Post-training with verifiable rewards: SFT then GRPO (`posttrain_grpo.py`)
+## 5. Post-training with verifiable rewards: SFT then GRPO (`src/posttrain_grpo.py`)
 
 To test post-training in pure PyTorch, I trained a small `ModernGPT` (592,704 params) on 2-digit addition and subtraction (`a, b in [10..99]`, 16,200 total problems split with zero overlap into 1,500 SFT train, 14,200 GRPO prompts, and 500 held-out test problems).
 
 1. SFT masks prompt tokens (`"42+19="`) to `-100` so cross-entropy only trains on answer and EOS tokens.
 2. GRPO samples 16 completions per prompt, scores each with an exact programmatic check (`1.0` exact match, `0.1` valid integer format, `0.0` malformed), normalizes rewards within each group, and penalizes KL drift from the frozen SFT model.
 
-Greedy decode on the 500 unseen test problems (`posttrain_summary.json`, MPS):
+Greedy decode on the 500 unseen test problems (`results/posttrain_summary.json`, MPS):
 
 | Stage | Steps | Time | Held-Out Exact Match | Valid Format | Final KL |
 |---|---:|---:|---:|---:|---:|
@@ -142,11 +142,11 @@ What happened:
 
 Limit hit here: FP32 weights take 4 bytes per parameter even though inference rarely needs full float precision.
 
-## 6. INT8 weight-only quantization (`quantize_bench.py`)
+## 6. INT8 weight-only quantization (`src/quantize_bench.py`)
 
 `Int8Linear` replaces every transformer block linear layer with per-output-channel symmetric `int8` weights plus `fp16` row scales, dequantizing during forward.
 
-Measured on 40 fixed Shakespeare validation batches (`2.84M` `ModernGPT`, 400 steps, `quantize_summary.json`, MPS):
+Measured on 40 fixed Shakespeare validation batches (`2.84M` `ModernGPT`, 400 steps, `results/quantize_summary.json`, MPS):
 
 | Precision | Weight Size | Compression vs FP32 | Val Loss | Val BPC | BPC Delta | Eval Throughput |
 |---|---:|---:|---:|---:|---:|---:|
@@ -158,24 +158,40 @@ Per-channel INT8 cuts weight storage by 3.95x (`11.35 MB` to `2.88 MB`) for `+0.
 
 ---
 
-## Files
+## Repository layout
 
-- `bigram.py`: character bigram baseline
-- `transformer.py`: GPT-2 baseline (updated with warmup+cosine LR, grad clip, decoupled weight decay, `@torch.inference_mode()` generation; still loads `checkpoints/ckpt_005000.pt`)
-- `plot_attention.py`: attention heatmaps from the 5k checkpoint (`plots/attention.png`)
-- `download_corpus.py`, `train_bpe.py`, `compare.py`: mixed corpus builder, 8k byte-level BPE trainer, and Char vs BPE benchmark
-- `model.py`, `train_modern.py`: RMSNorm, RoPE, SwiGLU, GQA, QK-Norm, KV cache, Muon, and ablation runner
-- `posttrain_grpo.py`: prompt-masked SFT and pure-PyTorch GRPO on 2-digit arithmetic
-- `quantize_bench.py`: FP32 vs FP16 vs per-channel INT8 weight-only benchmark
-- `plot_losses.py`: builds `plots/loss_curves.png` from CSV logs
-- `tests/test_model.py`: 7 CPU unit tests (causal mask, KV-cache match, GQA byte count, RoPE length extrapolation, AdamW/Muon loss drop, SFT masking + GRPO advantages, INT8 round-trip; runs in GitHub Actions CI)
-- `get_samples.py`, `diagram.py`: sample generator and architecture diagram script
+```
+├── src/
+│   ├── model.py              # ModernGPT (RMSNorm, RoPE, SwiGLU, GQA, QK-Norm, KV cache, Muon)
+│   ├── bigram.py             # Character bigram baseline
+│   ├── transformer.py        # GPT-2 baseline (checkpoint-compatible with checkpoints/ckpt_005000.pt)
+│   ├── train_modern.py       # GPT-2 vs modern GQA vs Muon ablation
+│   ├── posttrain_grpo.py     # Prompt-masked SFT and pure-PyTorch GRPO
+│   └── quantize_bench.py     # FP32 vs FP16 vs per-channel INT8 benchmark
+├── tokenizer/
+│   ├── download_corpus.py    # Mixed corpus builder
+│   ├── train_bpe.py          # 8k byte-level BPE trainer
+│   ├── compare.py            # Char vs BPE comparison
+│   ├── bpe-vocab.json
+│   └── bpe-merges.txt
+├── scripts/
+│   ├── plot_losses.py        # Builds plots/loss_curves.png
+│   ├── plot_attention.py     # Builds plots/attention.png
+│   ├── get_samples.py        # Generates bigram and GPT-2 samples
+│   └── diagram.py            # Builds plots/diagram.png and plots/diagram.svg
+├── results/                  # Verified CSV and JSON run logs
+├── plots/                    # Generated figures and diagrams
+├── data/                     # Training corpora (data/shakespeare.txt gitignored)
+└── tests/
+    └── test_model.py         # 7 CPU unit tests (runs in GitHub Actions CI)
+```
 
 ## Running tests and experiments
 
 ```bash
 python -m unittest discover -s tests -v
-python train_modern.py --steps 800 --eval-interval 200 --eval-iters 50
-python posttrain_grpo.py
-python quantize_bench.py
+python src/train_modern.py --steps 800 --eval-interval 200 --eval-iters 50
+python src/posttrain_grpo.py
+python src/quantize_bench.py
+python scripts/plot_losses.py
 ```

@@ -2,9 +2,13 @@
 GPT pipeline diagram. Saves diagram.png and diagram.svg.
 """
 
+from pathlib import Path
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 from matplotlib.patches import FancyBboxPatch
+
+PLOTS = Path(__file__).resolve().parent.parent / "plots"
+PLOTS.mkdir(exist_ok=True)
 
 fig, ax = plt.subplots(figsize=(13, 22))
 ax.set_xlim(0, 13)
@@ -346,8 +350,8 @@ ax.text(6.5, legend_y - 0.75,
 # SAVE
 # ════════════════════════════════════════════════════════════
 plt.tight_layout(pad=0.3)
-plt.savefig("diagram.png", dpi=180, bbox_inches="tight",
+plt.savefig(PLOTS / "diagram.png", dpi=180, bbox_inches="tight",
             facecolor="white", edgecolor="none")
-plt.savefig("diagram.svg", bbox_inches="tight",
+plt.savefig(PLOTS / "diagram.svg", bbox_inches="tight",
             facecolor="white", edgecolor="none")
-print("Saved: diagram.png  diagram.svg")
+print("Saved: plots/diagram.png  plots/diagram.svg")

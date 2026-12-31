@@ -32,10 +32,13 @@ import re
 import time
 import csv
 import math
+from pathlib import Path
 import torch
 import torch.nn as nn
 from torch.nn import functional as F
 from tokenizers import ByteLevelBPETokenizer
+
+ROOT = Path(__file__).resolve().parent.parent
 
 parser = argparse.ArgumentParser(description="Compare Char vs BPE tokenizers on mixed corpus")
 parser.add_argument(
@@ -45,7 +48,7 @@ parser.add_argument(
     help="equal_chars matches raw text characters seen; equal_steps runs max_iters for both.",
 )
 parser.add_argument("--steps", type=int, default=5000, help="Steps for char model (or both in equal_steps mode)")
-parser.add_argument("--out", default="comparison_log.csv", help="CSV output path")
+parser.add_argument("--out", default=str(ROOT / "results" / "comparison_equal_chars.csv"), help="CSV output path")
 args = parser.parse_args()
 
 # ---- Hyperparameters (identical for both models) ----
@@ -75,7 +78,7 @@ torch.manual_seed(1337)
 # download_corpus.py concatenates <<<BOOKS>>>, <<<LYRICS>>>, <<<NEWS>>> in order.
 # A flat 90/10 slice puts 100% of val in NEWS. Split each section 90/10 instead.
 print("Loading corpus...")
-with open("corpus.txt", "r", encoding="utf-8") as f:
+with open(ROOT / "data" / "corpus.txt", "r", encoding="utf-8") as f:
     text = f.read()
 print(f"  {len(text):,} chars")
 
@@ -116,7 +119,10 @@ print(f"  context: {block_size} chars ~= {block_size//5} words")
 # TOKENIZER B: BPE
 # ==============================================================
 print("\n--- BPE tokenizer ---")
-bpe = ByteLevelBPETokenizer("bpe-vocab.json", "bpe-merges.txt")
+bpe = ByteLevelBPETokenizer(
+    str(ROOT / "tokenizer" / "bpe-vocab.json"),
+    str(ROOT / "tokenizer" / "bpe-merges.txt"),
+)
 vocab_size_bpe = bpe.get_vocab_size()
 
 def encode_bpe_chunked(s, chunk=50_000):

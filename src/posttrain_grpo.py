@@ -18,11 +18,17 @@ import argparse
 import copy
 import json
 import random
+import sys
 import time
+from pathlib import Path
 import torch
 from torch.nn import functional as F
 
-from model import ModelConfig, ModernGPT, build_optimizers
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.model import ModelConfig, ModernGPT, build_optimizers
 
 
 VOCAB = list("0123456789+-=.")  # '.' acts as EOS token
@@ -347,10 +353,12 @@ def main():
         },
         "exact_match_gain_pp": gain_pp,
     }
-    with open("posttrain_summary.json", "w") as f:
+    out_path = ROOT / "results" / "posttrain_summary.json"
+    out_path.parent.mkdir(exist_ok=True)
+    with open(out_path, "w") as f:
         json.dump(summary, f, indent=2)
 
-    print("\nSaved posttrain_summary.json")
+    print("\nSaved results/posttrain_summary.json")
     print(
         f"Summary: SFT {sft_eval['exact_match']*100:.1f}% -> GRPO {grpo_eval['exact_match']*100:.1f}% "
         f"({gain_pp:+.1f} pp on {len(test_pairs)} unseen test problems)"

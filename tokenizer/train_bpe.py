@@ -19,11 +19,12 @@ This is critical context for interpreting the loss comparison:
   We compare using bits-per-character (BPC) to make losses comparable.
 """
 
-import json
+from pathlib import Path
 from tokenizers import ByteLevelBPETokenizer
 
-CORPUS   = "corpus.txt"
-SAVE_DIR = "."          # Saves bpe-vocab.json and bpe-merges.txt
+ROOT     = Path(__file__).resolve().parent.parent
+CORPUS   = str(ROOT / "data" / "corpus.txt")
+SAVE_DIR = str(ROOT / "tokenizer")          # Saves bpe-vocab.json and bpe-merges.txt
 
 # ---- Train ----
 print("Training BPE tokenizer on corpus.txt ...")

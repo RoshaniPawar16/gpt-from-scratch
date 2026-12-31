@@ -6,9 +6,12 @@ Stage 5 BPE: compare.py doesn't save checkpoints.
 Output for that stage was captured during the training run.
 """
 
+from pathlib import Path
 import torch
 import torch.nn as nn
 from torch.nn import functional as F
+
+ROOT = Path(__file__).resolve().parent.parent
 
 if torch.backends.mps.is_available():
     device = torch.device("mps")
@@ -18,7 +21,7 @@ else:
 torch.manual_seed(1337)
 
 # ── Shared: load Shakespeare text ───────────────────────────
-with open("shakespeare.txt", "r") as f:
+with open(ROOT / "data" / "shakespeare.txt", "r") as f:
     text = f.read()
 
 chars = sorted(set(text))
@@ -175,7 +178,7 @@ class TransformerLM(nn.Module):
         return idx
 
 transformer = TransformerLM().to(device)
-ckpt = torch.load("checkpoints/ckpt_005000.pt",
+ckpt = torch.load(ROOT / "checkpoints" / "ckpt_005000.pt",
                   map_location=device, weights_only=False)
 transformer.load_state_dict(ckpt["model"])
 transformer.eval()

@@ -5,9 +5,12 @@ Stage 4: Proper training — checkpointing, loss logging, longer runs.
 import os
 import csv
 import math
+from pathlib import Path
 import torch
 import torch.nn as nn
 from torch.nn import functional as F
+
+ROOT = Path(__file__).resolve().parent.parent
 
 # ---- Hyperparameters ----
 batch_size         = 32
@@ -25,9 +28,9 @@ n_head             = 8     # Was 6.
 n_layer            = 4
 head_size          = n_embd // n_head
 dropout            = 0.2
-checkpoint_dir     = "checkpoints"
+checkpoint_dir     = str(ROOT / "checkpoints")
 checkpoint_interval = 1000   # Save a checkpoint every this many steps.
-log_file           = "loss_log.csv"
+log_file           = str(ROOT / "results" / "loss_log.csv")
 
 # MPS = Apple Silicon GPU.
 if torch.backends.mps.is_available():
@@ -41,7 +44,7 @@ print(f"Using device: {device}")
 torch.manual_seed(1337)
 
 # ---- Data ----
-with open("shakespeare.txt", "r", encoding="utf-8") as f:
+with open(ROOT / "data" / "shakespeare.txt", "r", encoding="utf-8") as f:
     text = f.read()
 
 chars = sorted(set(text))

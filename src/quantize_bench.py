@@ -18,12 +18,18 @@ import argparse
 import copy
 import json
 import math
+import sys
 import time
+from pathlib import Path
 import torch
 import torch.nn as nn
 from torch.nn import functional as F
 
-from model import ModelConfig, ModernGPT, build_optimizers
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.model import ModelConfig, ModernGPT, build_optimizers
 
 
 class Int8Linear(nn.Module):
@@ -76,7 +82,7 @@ def model_weight_bytes(model: nn.Module) -> int:
     return total
 
 
-def load_shakespeare(path: str = "shakespeare.txt"):
+def load_shakespeare(path: str | Path = ROOT / "data" / "shakespeare.txt"):
     with open(path, "r", encoding="utf-8") as f:
         text = f.read()
     chars = sorted(set(text))
@@ -197,10 +203,12 @@ def main():
             **res_int8,
         },
     }
-    with open("quantize_summary.json", "w") as f:
+    out_path = ROOT / "results" / "quantize_summary.json"
+    out_path.parent.mkdir(exist_ok=True)
+    with open(out_path, "w") as f:
         json.dump(summary, f, indent=2)
 
-    print("\nSaved quantize_summary.json")
+    print("\nSaved results/quantize_summary.json")
     for label, row in [("fp32", summary["fp32"]), ("fp16", summary["fp16"]), ("int8_weight_only", summary["int8_weight_only"])]:
         print(
             f"{label:<18} | {row['weight_mb']:>6.3f} MB | val_loss={row['val_loss']:.4f} "

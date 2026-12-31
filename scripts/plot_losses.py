@@ -9,10 +9,13 @@ Three panels:
 """
 
 import csv
-import os
+from pathlib import Path
 import matplotlib.pyplot as plt
 
-os.makedirs("plots", exist_ok=True)
+ROOT = Path(__file__).resolve().parent.parent
+RESULTS = ROOT / "results"
+PLOTS = ROOT / "plots"
+PLOTS.mkdir(exist_ok=True)
 
 
 def load_xy(path, x_col, y_col, filter_col=None, filter_val=None):
@@ -27,19 +30,19 @@ def load_xy(path, x_col, y_col, filter_col=None, filter_val=None):
 
 
 # Stage 4: model size
-s_384, v_384 = load_xy("loss_log_384_6h.csv", "step", "val_loss")
-s_512, v_512 = load_xy("loss_log_512_8h.csv", "step", "val_loss")
+s_384, v_384 = load_xy(RESULTS / "loss_log_384_6h.csv", "step", "val_loss")
+s_512, v_512 = load_xy(RESULTS / "loss_log_512_8h.csv", "step", "val_loss")
 
 # Stage 5: controlled equal-chars comparison
-c_chars, c_bpc = load_xy("comparison_equal_chars.csv", "chars_seen", "val_bpc", "model", "char")
-b_chars, b_bpc = load_xy("comparison_equal_chars.csv", "chars_seen", "val_bpc", "model", "bpe")
+c_chars, c_bpc = load_xy(RESULTS / "comparison_equal_chars.csv", "chars_seen", "val_bpc", "model", "char")
+b_chars, b_bpc = load_xy(RESULTS / "comparison_equal_chars.csv", "chars_seen", "val_bpc", "model", "bpe")
 c_m = [x / 1e6 for x in c_chars]
 b_m = [x / 1e6 for x in b_chars]
 
 # Stage 6: modern architecture + Muon ablation
-g_steps, g_bpc = load_xy("modern_benchmark.csv", "step", "val_bpc", "config", "baseline_gpt2")
-a_steps, a_bpc = load_xy("modern_benchmark.csv", "step", "val_bpc", "config", "modern_gqa_adamw")
-m_steps, m_bpc = load_xy("modern_benchmark.csv", "step", "val_bpc", "config", "modern_gqa_muon")
+g_steps, g_bpc = load_xy(RESULTS / "modern_benchmark.csv", "step", "val_bpc", "config", "baseline_gpt2")
+a_steps, a_bpc = load_xy(RESULTS / "modern_benchmark.csv", "step", "val_bpc", "config", "modern_gqa_adamw")
+m_steps, m_bpc = load_xy(RESULTS / "modern_benchmark.csv", "step", "val_bpc", "config", "modern_gqa_muon")
 
 fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(15.5, 4.6))
 fig.patch.set_facecolor("white")
@@ -80,5 +83,5 @@ ax3.legend(fontsize=8)
 ax3.grid(True, alpha=0.3)
 
 plt.tight_layout()
-plt.savefig("plots/loss_curves.png", dpi=150, bbox_inches="tight", facecolor="white")
+plt.savefig(PLOTS / "loss_curves.png", dpi=150, bbox_inches="tight", facecolor="white")
 print("Saved: plots/loss_curves.png")

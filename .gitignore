@@ -3,6 +3,10 @@ checkpoints/
 
 # Training data — re-downloadable, no need to track
 shakespeare.txt
+data/shakespeare.txt
+
+# Local editor/agent config
+.claude/
 
 # Python
 __pycache__/
