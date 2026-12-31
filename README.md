@@ -80,8 +80,10 @@ BPE generates real vocabulary words. Char model sounds smoother because it can b
 - `compare.py` — Stage 5, compares char and BPE models (updated with stratified per-source 90/10 split, `--budget equal_chars`, and `tok/s` logging)
 - `model.py` — Stage 6, shared decoder module: batched SDPA, RMSNorm, RoPE, SwiGLU, GQA, QK-Norm, weight tying, KV-cache, and Muon optimizer
 - `train_modern.py` — Stage 6, controlled ablation comparing GPT-2 baseline vs modern GQA (AdamW) vs modern GQA (Muon)
-- `tests/test_model.py` — CPU unit tests for causal masking, KV-cache exactness, GQA KV sizing, RoPE extrapolation, and AdamW/Muon loss drop (runs in GitHub Actions CI)
-- `plot_losses.py` — plots BPC and Stage 4 model-size validation curves (`plots/loss_curves.png`)
+- `posttrain_grpo.py` — Stage 7, prompt-masked SFT followed by pure-PyTorch GRPO on verifiable 2-digit arithmetic
+- `quantize_bench.py` — Stage 8, per-channel symmetric INT8 weight-only quantization vs FP32 and FP16
+- `tests/test_model.py` — 7 CPU unit tests (causal masking, KV-cache exactness, GQA KV sizing, RoPE extrapolation, AdamW/Muon loss drop, SFT masking + GRPO advantages, INT8 round-trip; runs in GitHub Actions CI)
+- `plot_losses.py` — plots Stage 4 size, Stage 5 controlled equal-chars BPC, and Stage 6 modern/Muon curves (`plots/loss_curves.png`)
 - `plot_attention.py` — attention weight heatmap from Stage 3 checkpoint (`plots/attention.png`)
 - `get_samples.py` — generates Stage 1 and Stage 3 sample outputs
 - `diagram.py` — generates `diagram.png` / `diagram.svg`
@@ -164,8 +166,52 @@ What the numbers actually show:
 - **KV-cache speedup depends on kernel overhead vs sequence compute.** For `baseline_gpt2`, caching cut 200-token decode time by **4.04x** (`401.6 -> 1,621.6 tok/s`). For the tiny 256-dim modern block at 200 tokens, per-step Python/MPS launch overhead in RoPE + QK-Norm limits the gain to ~1.2x; KV-cache savings scale with sequence length and model width.
 - **Attention sink check.** On `"Hear me, people!"`, mean attention mass on position 0 dropped 31% with QK-Norm + RoPE (`0.1785 -> 0.1230` for AdamW, `0.1360` for Muon), with Layer 1 dropping from `0.1215` to `0.0298–0.0429`.
 
-Reproduce Stage 6 and run unit tests:
+Reproduce Stage 6:
+```bash
+python train_modern.py --steps 800 --eval-interval 200 --eval-iters 50
+```
+
+---
+
+### Stage 7 — Verifiable post-training: SFT -> GRPO (`posttrain_grpo.py`)
+
+Pretraining only teaches next-token imitation. To see how post-training works without external RL libraries, I trained a small `ModernGPT` (`592,704` params) on 2-digit addition and subtraction (`a, b in [10..99]`, `16,200` total problems split strictly into `1,500` SFT train, `14,200` GRPO prompts, and `500` unseen test problems).
+
+1. **SFT with prompt loss masking:** prompt tokens (`"42+19="`) are masked to `-100` in targets so cross-entropy trains only on answer + EOS tokens.
+2. **GRPO (Group Relative Policy Optimization):** for each prompt, sample `G=16` rollouts, score each with an exact programmatic verifier (`1.0` exact match, `0.1` valid integer format, `0.0` malformed), normalize rewards within the group, and update with a per-token KL penalty against the frozen SFT model.
+
+Verified results on the 500 unseen test problems (`posttrain_summary.json`, Apple Silicon MPS, greedy decode):
+
+| Stage | Steps | Wall Time | Held-Out Exact Match | Valid Format | Final KL |
+|---|---:|---:|---:|---:|---:|
+| SFT only (prompt-masked) | 1,000 | 8.3s | 24.6% (123/500) | 99.8% | — |
+| SFT + GRPO (`lr=1e-4`, `kl_beta=0.05`, `G=16`) | 400 | 45.9s | **43.8% (219/500)** | 100.0% | 0.1574 |
+
+What I learned:
+- **GRPO amplifies what SFT already partially knows.** On unseen pairs, verifiable reward lifted exact-match accuracy by **+19.2 percentage points** (`24.6% -> 43.8%`) without ever showing ground-truth answer tokens during GRPO.
+- **KL control matters immediately.** An earlier run at `lr=5e-4, kl_beta=0.02` spiked KL to `0.50` and dropped accuracy from `32.8%` down to `20.6%` at step 60 before recovering. Lowering LR to `1e-4` and raising `kl_beta` to `0.05` kept KL between `0.09` and `0.17` and climbed steadily (`24.6% -> 35.4% -> 38.2% -> 40.4% -> 43.8%`).
+
+---
+
+### Stage 8 — INT8 weight-only quantization (`quantize_bench.py`)
+
+To test deployment memory vs accuracy tradeoffs directly, `Int8Linear` replaces every transformer block `nn.Linear` with per-output-channel symmetric INT8 weights (`int8` tensor + `fp16` row scales) and dequantizes on the fly during forward.
+
+Measured on 40 fixed Shakespeare validation batches (`2.84M`-param `ModernGPT`, 400 training steps, `quantize_summary.json`, Apple Silicon MPS):
+
+| Precision | Weight Footprint | Compression vs FP32 | Val Loss | Val BPC | BPC Delta | Eval Throughput |
+|---|---:|---:|---:|---:|---:|---:|
+| `fp32` | 11.349 MB | 1.00x | 1.6622 | 2.3980 | 0.0000 | 155,455 tok/s |
+| `fp16` | 5.674 MB | 2.00x | 1.6627 | 2.3988 | +0.0008 | 192,039 tok/s |
+| `int8_weight_only` | **2.875 MB** | **3.95x** | 1.6629 | 2.3991 | **+0.0011** | 187,841 tok/s |
+
+What I learned:
+- **Nearly free 4x weight compression.** Per-channel INT8 cut weight storage from `11.35 MB` to `2.88 MB` (`3.95x`) with `+0.0011` BPC loss.
+- **No free latency win without fused kernels.** On MPS, naive PyTorch dequantize-to-FP16 runs ~2% slower than pure `fp16` (`187.8k` vs `192.0k tok/s`) because every linear call unpacks `int8 -> fp16` before `F.linear`. Real latency speedups need fused quantized matmul kernels (or memory-bandwidth-bound batch-1 decode on larger models).
+
+Run all unit tests and Stage 7–8 scripts:
 ```bash
 python -m unittest discover -s tests -v
-python train_modern.py --steps 800 --eval-interval 200 --eval-iters 50
+python posttrain_grpo.py
+python quantize_bench.py
 ```

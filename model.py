@@ -77,8 +77,8 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.T
     """
     x1 = x[..., 0::2]
     x2 = x[..., 1::2]
-    cos = cos.unsqueeze(0).unsqueeze(0)  # (1, 1, T, D // 2)
-    sin = sin.unsqueeze(0).unsqueeze(0)
+    cos = cos.to(x.dtype).unsqueeze(0).unsqueeze(0)  # (1, 1, T, D // 2)
+    sin = sin.to(x.dtype).unsqueeze(0).unsqueeze(0)
     out1 = x1 * cos - x2 * sin
     out2 = x1 * sin + x2 * cos
     return torch.stack((out1, out2), dim=-1).flatten(-2)

@@ -13,6 +13,8 @@ import unittest
 import torch
 
 from model import ModelConfig, ModernGPT, build_optimizers
+from posttrain_grpo import compute_sft_batch, group_advantages, verifiable_reward
+from quantize_bench import Int8Linear, model_weight_bytes, quantize_model_int8
 
 
 def _tiny_cfg(**overrides) -> ModelConfig:
@@ -106,6 +108,38 @@ class TestModernGPT(unittest.TestCase):
 
                 _, final_loss = model(x, y)
                 self.assertLess(final_loss.item(), initial_loss.item() - 0.5)
+
+    def test_sft_masks_prompt_tokens_and_grpo_advantages_are_zero_mean(self):
+        x, y = compute_sft_batch([("42+19=", "61"), ("10-50=", "-40")], torch.device("cpu"))
+        # Prompt "42+19=" is 6 chars; indices 0..4 predict prompt chars and must be masked (-100)
+        self.assertTrue((y[:, :5] == -100).all().item())
+        self.assertTrue((y[:, 5] != -100).all().item())
+
+        self.assertEqual(verifiable_reward("61.", "61"), 1.0)
+        self.assertEqual(verifiable_reward("62.", "61"), 0.1)
+        self.assertEqual(verifiable_reward("abc", "61"), 0.0)
+
+        rewards = torch.tensor([[1.0, 0.1, 0.1, 0.1], [0.1, 0.1, 0.1, 0.1]])
+        adv = group_advantages(rewards)
+        self.assertAlmostEqual(adv[0].mean().item(), 0.0, places=5)
+        self.assertGreater(adv[0, 0].item(), 0.0)
+        # Constant-reward group must produce exact zero advantages
+        self.assertTrue((adv[1] == 0.0).all().item())
+
+    def test_int8_quantization_reduces_bytes_and_preserves_logits(self):
+        torch.manual_seed(7)
+        model = ModernGPT(_tiny_cfg(n_embd=64, n_head=4, n_kv_head=2)).eval()
+        q_model = quantize_model_int8(model).eval()
+
+        self.assertTrue(isinstance(q_model.blocks[0].attn.q_proj, Int8Linear))
+        self.assertLess(model_weight_bytes(q_model), model_weight_bytes(model) * 0.5)
+
+        x = torch.randint(0, 32, (2, 10))
+        with torch.inference_mode():
+            logits_fp, _ = model(x)
+            logits_q, _ = q_model(x)
+        max_diff = (logits_fp - logits_q).abs().max().item()
+        self.assertLess(max_diff, 0.05)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,25 @@
+{
+  "device": "mps",
+  "train_steps": 400,
+  "params": 2837248,
+  "fp32": {
+    "weight_mb": 11.349,
+    "val_loss": 1.6622,
+    "val_bpc": 2.398,
+    "eval_tok_per_sec": 155454.6
+  },
+  "fp16": {
+    "weight_mb": 5.674,
+    "val_loss": 1.6627,
+    "val_bpc": 2.3988,
+    "eval_tok_per_sec": 192039.2
+  },
+  "int8_weight_only": {
+    "weight_mb": 2.875,
+    "compression_vs_fp32": 3.95,
+    "bpc_delta_vs_fp32": 0.0011,
+    "val_loss": 1.6629,
+    "val_bpc": 2.3991,
+    "eval_tok_per_sec": 187840.9
+  }
+}

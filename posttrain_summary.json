@@ -1,0 +1,30 @@
+{
+  "device": "mps",
+  "task": "2-digit addition and subtraction (a,b in 10..99)",
+  "model_params": 592704,
+  "sft_pool_size": 1500,
+  "grpo_pool_size": 14200,
+  "test_size": 500,
+  "sft": {
+    "steps": 1000,
+    "time_s": 8.29,
+    "n_test": 500,
+    "exact_match": 0.246,
+    "valid_format": 0.998,
+    "exact_count": 123
+  },
+  "grpo": {
+    "steps": 400,
+    "group_size": 16,
+    "prompts_per_step": 32,
+    "kl_beta": 0.05,
+    "time_s": 45.94,
+    "final_mean_reward": 0.3479,
+    "final_kl": 0.1574,
+    "n_test": 500,
+    "exact_match": 0.438,
+    "valid_format": 1.0,
+    "exact_count": 219
+  },
+  "exact_match_gain_pp": 19.2
+}
