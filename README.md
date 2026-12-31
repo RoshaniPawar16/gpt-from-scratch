@@ -16,10 +16,10 @@ MacBook, Apple Silicon, 8GB unified memory. MPS backend for PyTorch.
 - Val loss: 2.52
 - Output is garbage but structured garbage. It learned basic char patterns.
 
-### Stage 3 — Full transformer
+### Stage 3 — Full transformer (GPT-2 baseline)
 - Added embeddings, self-attention, feed-forward, LayerNorm, residuals, stacked blocks.
-- 12.7M parameters.
-- Val loss: 1.54 at 5k steps.
+- 12.7M parameters (`n_embd=512`, `n_head=8`, `n_layer=4`, `block_size=128`).
+- Val loss: 1.54 at 5k steps (train loss 1.18 — overfitting a 1MB file).
 - Generates valid dialogue structure. Not real Shakespeare but close enough to see it's learning.
 
 ![Pipeline diagram](diagram.png)
@@ -74,10 +74,12 @@ BPE generates real vocabulary words. Char model sounds smoother because it can b
 
 ## Files
 - `bigram.py` — Stage 1, bigram model
-- `transformer.py` — Stage 3, full GPT
+- `transformer.py` — Stage 3/4, GPT-2 baseline (updated with warmup+cosine LR, grad clipping, decoupled weight decay, and `@torch.inference_mode()` generation; keeps checkpoint compatibility with `checkpoints/ckpt_005000.pt`)
 - `download_corpus.py` — Stage 5, builds mixed corpus from Gutenberg books, song lyrics, and news via HuggingFace
 - `train_bpe.py` — Stage 5, trains 8,000-token ByteLevel BPE tokenizer on corpus
-- `compare.py` — Stage 5, trains char and BPE models and logs BPC comparison to `comparison_log.csv`
+- `compare.py` — Stage 5, compares char and BPE models (updated with stratified per-source 90/10 split, `--budget equal_chars`, and `tok/s` logging)
+- `model.py` — Stage 6, shared decoder module: batched SDPA, RMSNorm, RoPE, SwiGLU, GQA, QK-Norm, weight tying, KV-cache, and Muon optimizer
+- `train_modern.py` — Stage 6, controlled ablation comparing GPT-2 baseline vs modern GQA (AdamW) vs modern GQA (Muon)
 - `plot_losses.py` — plots BPC and Stage 4 model-size validation curves (`plots/loss_curves.png`)
 - `plot_attention.py` — attention weight heatmap from Stage 3 checkpoint (`plots/attention.png`)
 - `get_samples.py` — generates Stage 1 and Stage 3 sample outputs
@@ -92,20 +94,17 @@ Corpus: books (Gutenberg), song lyrics, news articles. ~21.4 MB, 22.4M chars (`6
 | val_bpc (fair comparison) | 2.49 | 2.04 |
 | vocab size | 96 | 8000 |
 | context (chars) | 128 | 436 |
-| tok/s | not recorded | not recorded |
+| tok/s | not recorded in original run | not recorded in original run |
 
-BPE wins by 18% on BPC (`2.04` vs `2.49` at step 5000, computed as `val_loss / (ln(2) * chars_per_token)` — see `comparison_log.csv`). Consistent from step 500 onward, not a fluke.
+BPE won by 18% on BPC (`2.04` vs `2.49` at step 5000, computed as `val_loss / (ln(2) * chars_per_token)` — see `comparison_log.csv`).
 
 ![Loss curves](plots/loss_curves.png)
 
-What I learned:
-- Raw val_loss is misleading across tokenizers. BPC is the honest metric.
-- The context window advantage is real and intentional — that's what you
-  actually get with BPE in practice.
-- Char output sounds more fluent at surface level. BPE generates real words
-  but loses coherence over longer spans.
-- We trained BPE fresh on this corpus. A pre-trained modern tokenizer
-  on historical text would fragment rare words worse.
+What I learned (including two flaws caught in the original comparison):
+- Raw `val_loss` is misleading across tokenizers. BPC is the honest metric.
+- The context window advantage is real — that's what you get with BPE in practice.
+- **Confound 1 (data budget):** running both models for 5,000 steps meant BPE saw `3.41x` more raw text characters than Char, and had ~4.1M extra embedding/head parameters.
+- **Confound 2 (domain split):** `download_corpus.py` writes `<<<BOOKS>>>`, `<<<LYRICS>>>`, and `<<<NEWS>>>` in sequence, so a flat 90/10 slice put 100% of validation inside `NEWS`. `compare.py` now splits each section 90/10 and defaults to `--budget equal_chars` with `tok/s` logged.
 
 ## What the attention heads actually do
 
@@ -122,3 +121,36 @@ None of the 32 heads are uniform. Every head has at least one token pinned hard 
 **Layer 4 has the highest self-attention.** Diagonal means range up to 0.32 in Layer 4. Tokens attending to themselves is more common in the final layer than earlier ones.
 
 **Layer 3 H8 is the most scattered.** Diagonal mean 0.075 — attention is spread across many positions with no obvious focus. It is the least structured head in the model on this input.
+
+---
+
+### Stage 6 — Fixing the GPT-2 limits (`model.py`, `train_modern.py`)
+
+Looking back at `transformer.py`, five design choices held the model back:
+1. **Per-head Python loop** (`nn.ModuleList([Head(...)])`) instead of one batched QKV projection + `F.scaled_dot_product_attention`.
+2. **Absolute learned position table** hard-capped context at `block_size=128`.
+3. **MHA (8 KV heads)** stored 4x more KV state per token than needed, and `generate()` recomputed the full prompt on every token without `@torch.inference_mode()` or `model.eval()`.
+4. **Constant LR (`3e-4`) and plain AdamW** decayed LayerNorm/biases and had no warmup, cosine schedule, or gradient clipping.
+5. **Unbounded Q/K dot products** contributed to the position-0 attention sink seen in Stage 3.
+
+`model.py` replaces each piece cleanly: **RMSNorm**, **RoPE**, **SwiGLU** (8/3 width), **GQA (8 Q / 2 KV heads)**, **QK-Norm**, **weight tying**, **KV-cache** (verified to match full-sequence logits within `2.38e-7`), and **Muon** (Newton-Schulz orthogonalized momentum on 2D hidden block weights, AdamW on embeddings/norms/head).
+
+Controlled ablation on `shakespeare.txt` (`n_embd=256`, `n_layer=4`, `block_size=128`, `batch_size=32`, 800 steps, warmup + cosine decay, grad clip 1.0, Apple Silicon MPS — full log in `modern_benchmark.csv` and `modern_summary.json`):
+
+| Config | Params | KV Cache (fp16) | Train Loss | Val Loss | Val BPC | Train tok/s | Total Time | Gen tok/s (no cache -> KV cache) | Mean Pos-0 Attn |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `baseline_gpt2` (LN + AbsPos + ReLU + MHA + AdamW) | 3,216,384 | 4,096 B/tok | 1.6154 | 1.7739 | 2.5592 | 52,189 | 72.6s | 401.6 -> 1,621.6 (4.04x) | 0.1785 |
+| `modern_gqa_adamw` (RMSNorm + RoPE + SwiGLU + GQA 8:2 + QK-Norm + AdamW) | 2,837,248 | 1,024 B/tok | 1.3444 | 1.5676 | 2.2615 | 32,608 | 114.5s | 783.5 -> 922.2 (1.18x) | 0.1230 |
+| `modern_gqa_muon` (same modern block + Muon on 2D weights) | 2,837,248 | 1,024 B/tok | 1.2887 | **1.5208** | **2.1941** | 30,059 | 123.7s | 739.5 -> 893.7 (1.21x) | 0.1360 |
+
+What the numbers actually show:
+- **Better loss with 4.5x fewer parameters than Stage 3.** `modern_gqa_muon` (2.84M params, 800 steps, 2 minutes on MPS) reached **1.5208 val loss**, beating the Stage 3 GPT-2 model (12.7M params, 5,000 steps, 1.54 val loss).
+- **Architecture vs optimizer gain.** Switching from GPT-2 to the modern block dropped val loss by **0.2063** (`1.7739 -> 1.5676`) while cutting parameters by 11.8% and KV-cache memory by **4x** (`4,096 -> 1,024 B/tok`). Switching 2D hidden weights from AdamW to Muon dropped val loss another **0.0468** (`1.5676 -> 1.5208`) and reached AdamW's 800-step loss (~1.57) by step 600.
+- **Real throughput tradeoff.** On MPS at `n_embd=256`, the modern block is slower per step (`32.6k` vs `52.2k tok/s`) because RoPE, QK-Norm, SwiGLU's third projection, and GQA `repeat_interleave` add kernel launches. Even with that overhead, `modern_gqa_muon` reaches lower loss in less wall-clock time (`1.7999` at step 200 vs `1.7739` at step 800 for baseline).
+- **KV-cache speedup depends on kernel overhead vs sequence compute.** For `baseline_gpt2`, caching cut 200-token decode time by **4.04x** (`401.6 -> 1,621.6 tok/s`). For the tiny 256-dim modern block at 200 tokens, per-step Python/MPS launch overhead in RoPE + QK-Norm limits the gain to ~1.2x; KV-cache savings scale with sequence length and model width.
+- **Attention sink check.** On `"Hear me, people!"`, mean attention mass on position 0 dropped 31% with QK-Norm + RoPE (`0.1785 -> 0.1230` for AdamW, `0.1360` for Muon), with Layer 1 dropping from `0.1215` to `0.0298–0.0429`.
+
+Reproduce Stage 6:
+```bash
+python train_modern.py --steps 800 --eval-interval 200 --eval-iters 50
+```

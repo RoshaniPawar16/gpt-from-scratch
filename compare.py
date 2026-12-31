@@ -27,6 +27,8 @@ How to read the results:
     Not a flaw in the comparison -- it's what you get with BPE.
 """
 
+import argparse
+import re
 import time
 import csv
 import math
@@ -35,11 +37,21 @@ import torch.nn as nn
 from torch.nn import functional as F
 from tokenizers import ByteLevelBPETokenizer
 
+parser = argparse.ArgumentParser(description="Compare Char vs BPE tokenizers on mixed corpus")
+parser.add_argument(
+    "--budget",
+    choices=["equal_chars", "equal_steps"],
+    default="equal_chars",
+    help="equal_chars matches raw text characters seen; equal_steps runs max_iters for both.",
+)
+parser.add_argument("--steps", type=int, default=5000, help="Steps for char model (or both in equal_steps mode)")
+args = parser.parse_args()
+
 # ---- Hyperparameters (identical for both models) ----
 batch_size    = 32
 block_size    = 128
-max_iters     = 5000
-eval_interval = 500
+max_iters     = args.steps
+eval_interval = max(100, args.steps // 10)
 learning_rate = 3e-4
 eval_iters    = 200
 n_embd        = 256
@@ -55,14 +67,27 @@ elif torch.cuda.is_available():
 else:
     device = torch.device("cpu")
 
-print(f"Device: {device}")
+print(f"Device: {device} | budget={args.budget}")
 torch.manual_seed(1337)
 
-# ---- Load corpus ----
+# ---- Load corpus with stratified 90/10 split per source section ----
+# download_corpus.py concatenates <<<BOOKS>>>, <<<LYRICS>>>, <<<NEWS>>> in order.
+# A flat 90/10 slice puts 100% of val in NEWS. Split each section 90/10 instead.
 print("Loading corpus...")
 with open("corpus.txt", "r", encoding="utf-8") as f:
     text = f.read()
 print(f"  {len(text):,} chars")
+
+sections = re.split(r"(?=<<<[A-Z]+>>>)", text)
+sections = [s for s in sections if s.strip()]
+train_parts, val_parts = [], []
+for sec in sections:
+    cut = int(0.9 * len(sec))
+    train_parts.append(sec[:cut])
+    val_parts.append(sec[cut:])
+train_text = "\n".join(train_parts)
+val_text = "\n".join(val_parts)
+print(f"  stratified sections: {len(sections)} | train={len(train_text):,} chars | val={len(val_text):,} chars")
 
 # ==============================================================
 # TOKENIZER A: Character-level
@@ -76,10 +101,8 @@ itos      = {i: ch for i, ch in enumerate(chars)}
 encode_char = lambda s: [stoi[c] for c in s]
 decode_char = lambda l: "".join(itos[i] for i in l)
 
-data_char = torch.tensor(encode_char(text), dtype=torch.long)
-n = int(0.9 * len(data_char))
-train_char = data_char[:n]
-val_char   = data_char[n:]
+train_char = torch.tensor(encode_char(train_text), dtype=torch.long)
+val_char   = torch.tensor(encode_char(val_text), dtype=torch.long)
 
 # chars/token = 1.0 by definition.
 char_compression = 1.0
@@ -95,23 +118,21 @@ print("\n--- BPE tokenizer ---")
 bpe = ByteLevelBPETokenizer("bpe-vocab.json", "bpe-merges.txt")
 vocab_size_bpe = bpe.get_vocab_size()
 
-# Encode corpus in chunks to avoid memory issues.
-CHUNK = 50_000
-bpe_ids = []
-for i in range(0, len(text), CHUNK):
-    ids = bpe.encode(text[i : i + CHUNK]).ids
-    bpe_ids.extend(ids)
+def encode_bpe_chunked(s, chunk=50_000):
+    ids = []
+    for i in range(0, len(s), chunk):
+        ids.extend(bpe.encode(s[i : i + chunk]).ids)
+    return ids
 
-data_bpe = torch.tensor(bpe_ids, dtype=torch.long)
-n_bpe    = int(0.9 * len(data_bpe))
-train_bpe_data = data_bpe[:n_bpe]
-val_bpe_data   = data_bpe[n_bpe:]
+train_bpe_ids = encode_bpe_chunked(train_text)
+val_bpe_ids   = encode_bpe_chunked(val_text)
+train_bpe_data = torch.tensor(train_bpe_ids, dtype=torch.long)
+val_bpe_data   = torch.tensor(val_bpe_ids, dtype=torch.long)
 
-bpe_compression = len(text) / len(bpe_ids)  # chars per token
+bpe_compression = len(val_text) / len(val_bpe_ids)  # val chars per token
 
 print(f"  vocab_size: {vocab_size_bpe}")
-print(f"  total tokens: {len(bpe_ids):,}")
-print(f"  compression: {bpe_compression:.2f} chars/token")
+print(f"  val compression: {bpe_compression:.2f} chars/token")
 print(f"  train tokens: {len(train_bpe_data):,}")
 print(f"  context: {block_size} tokens ~= {int(block_size * bpe_compression)} chars ~= {int(block_size * bpe_compression / 5)} words")
 
@@ -203,14 +224,21 @@ class TransformerLM(nn.Module):
             loss = F.cross_entropy(logits.view(B * T, C), targets.view(B * T))
         return logits, loss
 
+    @torch.inference_mode()
     def generate(self, idx, max_new_tokens):
-        for _ in range(max_new_tokens):
-            idx_cond   = idx[:, -block_size:]
-            logits, _  = self(idx_cond)
-            probs      = F.softmax(logits[:, -1, :], dim=-1)
-            idx_next   = torch.multinomial(probs, num_samples=1)
-            idx        = torch.cat([idx, idx_next], dim=1)
-        return idx
+        was_training = self.training
+        self.eval()
+        try:
+            for _ in range(max_new_tokens):
+                idx_cond   = idx[:, -block_size:]
+                logits, _  = self(idx_cond)
+                probs      = F.softmax(logits[:, -1, :], dim=-1)
+                idx_next   = torch.multinomial(probs, num_samples=1)
+                idx        = torch.cat([idx, idx_next], dim=1)
+            return idx
+        finally:
+            if was_training:
+                self.train()
 
 
 # ==============================================================
@@ -240,13 +268,13 @@ def estimate_loss(model, train_data, val_data):
     return out
 
 
-def train(model_name, model, train_data, val_data, compression):
+def train(model_name, model, train_data, val_data, compression, steps):
     """
     Train a model and return the loss history.
     compression: chars per token (1.0 for char, ~3.4 for BPE)
     """
     print(f"\n{'='*50}")
-    print(f"Training: {model_name}")
+    print(f"Training: {model_name} ({steps} steps)")
     n_params = sum(p.numel() for p in model.parameters())
     print(f"Parameters: {n_params:,}")
     print(f"{'='*50}")
@@ -254,31 +282,33 @@ def train(model_name, model, train_data, val_data, compression):
     optimizer  = torch.optim.AdamW(model.parameters(), lr=learning_rate)
     log_rows   = []
     step_times = []
+    log_every  = max(100, steps // 10)
 
-    for step in range(max_iters + 1):
+    for step in range(steps + 1):
 
-        if step % eval_interval == 0:
+        if step % log_every == 0 or step == steps:
             losses     = estimate_loss(model, train_data, val_data)
             train_l    = losses["train"]
             val_l      = losses["val"]
-            # BPC = bits needed to predict one character.
-            # Each BPE token covers `compression` chars on average.
-            # bits_per_token = loss / ln(2)
-            # bits_per_char  = bits_per_token / chars_per_token
-            # BPC = loss / (ln(2) * compression)
-            # For char: compression=1, so BPC = loss/ln(2). Same formula.
             val_bpc    = val_l / (math.log(2) * compression)
-            avg_tps    = (batch_size * block_size) / (sum(step_times) / len(step_times)) if step_times else 0
-            print(f"  step {step:5d}:  val_loss={val_l:.4f}  val_bpc={val_bpc:.4f}  tok/s={avg_tps:,.0f}")
+            avg_tps    = (batch_size * block_size) / (sum(step_times) / len(step_times)) if step_times else 0.0
+            chars_seen = int(step * batch_size * block_size * compression)
+            print(
+                f"  step {step:5d}:  val_loss={val_l:.4f}  val_bpc={val_bpc:.4f}  "
+                f"chars_seen={chars_seen:,}  tok/s={avg_tps:,.0f}"
+            )
             log_rows.append({
-                "model": model_name, "step": step,
+                "model": model_name,
+                "step": step,
+                "chars_seen": chars_seen,
                 "train_loss": round(train_l, 4),
                 "val_loss": round(val_l, 4),
                 "val_bpc": round(val_bpc, 4),
+                "tok_per_sec": round(avg_tps, 1),
             })
             step_times = []  # Reset timer each interval.
 
-        if step == max_iters:
+        if step == steps:
             break
 
         t0 = time.time()
@@ -286,6 +316,7 @@ def train(model_name, model, train_data, val_data, compression):
         _, loss = model(xb, yb)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         optimizer.step()
         step_times.append(time.time() - t0)
 
@@ -296,14 +327,17 @@ def train(model_name, model, train_data, val_data, compression):
 # RUN BOTH MODELS
 # ==============================================================
 
+char_steps = max_iters
+bpe_steps  = max(1, round(max_iters / bpe_compression)) if args.budget == "equal_chars" else max_iters
+
 # Reset seed before each run so weight init is the same.
 torch.manual_seed(1337)
 model_char = TransformerLM(vocab_size_char).to(device)
-rows_char  = train("char", model_char, train_char, val_char, char_compression)
+rows_char  = train("char", model_char, train_char, val_char, char_compression, char_steps)
 
 torch.manual_seed(1337)
 model_bpe  = TransformerLM(vocab_size_bpe).to(device)
-rows_bpe   = train("bpe", model_bpe, train_bpe_data, val_bpe_data, bpe_compression)
+rows_bpe   = train("bpe", model_bpe, train_bpe_data, val_bpe_data, bpe_compression, bpe_steps)
 
 # ==============================================================
 # SAVE LOG
@@ -311,7 +345,10 @@ rows_bpe   = train("bpe", model_bpe, train_bpe_data, val_bpe_data, bpe_compressi
 log_path = "comparison_log.csv"
 all_rows = rows_char + rows_bpe
 with open(log_path, "w", newline="") as f:
-    writer = csv.DictWriter(f, fieldnames=["model", "step", "train_loss", "val_loss", "val_bpc"])
+    writer = csv.DictWriter(
+        f,
+        fieldnames=["model", "step", "chars_seen", "train_loss", "val_loss", "val_bpc", "tok_per_sec"],
+    )
     writer.writeheader()
     writer.writerows(all_rows)
 print(f"\nLog saved: {log_path}")

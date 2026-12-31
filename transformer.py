@@ -4,6 +4,7 @@ Stage 4: Proper training — checkpointing, loss logging, longer runs.
 
 import os
 import csv
+import math
 import torch
 import torch.nn as nn
 from torch.nn import functional as F
@@ -14,6 +15,10 @@ block_size         = 128
 max_iters          = 10000  # Full run for the best config.
 eval_interval      = 500
 learning_rate      = 3e-4
+min_lr             = 3e-5
+warmup_iters       = 200
+weight_decay       = 0.1
+grad_clip          = 1.0
 eval_iters         = 200
 n_embd             = 512   # Try 2: even bigger. head_size = 512/8 = 64.
 n_head             = 8     # Was 6.
@@ -299,16 +304,26 @@ class TransformerLM(nn.Module):
 
         return logits, loss
 
-    def generate(self, idx, max_new_tokens):
-        for _ in range(max_new_tokens):
-            # Crop context to block_size. Position embeddings only go up to block_size.
-            idx_cond = idx[:, -block_size:]
-            logits, _ = self(idx_cond)
-            logits_last = logits[:, -1, :]
-            probs = F.softmax(logits_last, dim=-1)
-            idx_next = torch.multinomial(probs, num_samples=1)
-            idx = torch.cat([idx, idx_next], dim=1)
-        return idx
+    @torch.inference_mode()
+    def generate(self, idx, max_new_tokens, temperature=1.0, top_k=None):
+        was_training = self.training
+        self.eval()
+        try:
+            for _ in range(max_new_tokens):
+                # Crop context to block_size. Position embeddings only go up to block_size.
+                idx_cond = idx[:, -block_size:]
+                logits, _ = self(idx_cond)
+                logits_last = logits[:, -1, :] / max(temperature, 1e-5)
+                if top_k is not None:
+                    vals, _ = torch.topk(logits_last, min(top_k, logits_last.size(-1)))
+                    logits_last[logits_last < vals[:, [-1]]] = float("-inf")
+                probs = F.softmax(logits_last, dim=-1)
+                idx_next = torch.multinomial(probs, num_samples=1)
+                idx = torch.cat([idx, idx_next], dim=1)
+            return idx
+        finally:
+            if was_training:
+                self.train()
 
 # ---- Checkpoint helpers ----
 
@@ -385,58 +400,94 @@ def init_log(path, resume_step):
 def log_losses(writer, step, train_loss, val_loss):
     writer.writerow([step, f"{train_loss:.4f}", f"{val_loss:.4f}"])
 
-# ---- Build model + optimizer ----
-model = TransformerLM().to(device)
-n_params = sum(p.numel() for p in model.parameters())
-print(f"Parameters: {n_params:,}")
+def get_lr(step):
+    """Linear warmup followed by cosine decay to min_lr."""
+    if step < warmup_iters:
+        return learning_rate * (step + 1) / warmup_iters
+    if step >= max_iters:
+        return min_lr
+    progress = (step - warmup_iters) / max(max_iters - warmup_iters, 1)
+    return min_lr + 0.5 * (learning_rate - min_lr) * (1.0 + math.cos(math.pi * progress))
 
-optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
 
-# ---- Resume from checkpoint if one exists ----
-start_step = 0
-ckpt_path  = find_latest_checkpoint()
-if ckpt_path:
-    print(f"\nFound checkpoint: {ckpt_path}")
-    start_step = load_checkpoint(ckpt_path, model, optimizer)
-    print(f"Resuming from step {start_step}")
-else:
-    print("\nNo checkpoint found. Starting from scratch.")
+def build_optimizer(model):
+    """Apply weight decay only to 2D linear weights, never to norms, biases, or embeddings."""
+    decay, nodecay = [], []
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        if p.ndim >= 2 and "embedding" not in name:
+            decay.append(p)
+        else:
+            nodecay.append(p)
+    return torch.optim.AdamW(
+        [
+            {"params": decay, "weight_decay": weight_decay},
+            {"params": nodecay, "weight_decay": 0.0},
+        ],
+        lr=learning_rate,
+        betas=(0.9, 0.95),
+    )
 
-# ---- Open CSV log ----
-log_f, log_writer = init_log(log_file, start_step)
 
-# ---- Training loop ----
-print(f"\n--- Stage 4 training  (steps {start_step} → {max_iters}) ---")
-for step in range(start_step, max_iters + 1):
+if __name__ == "__main__":
+    # ---- Build model + optimizer ----
+    model = TransformerLM().to(device)
+    n_params = sum(p.numel() for p in model.parameters())
+    print(f"Parameters: {n_params:,}")
 
-    # Evaluate and log every eval_interval steps.
-    if step % eval_interval == 0:
-        losses = estimate_loss()
-        train_l = losses["train"].item()
-        val_l   = losses["val"].item()
-        print(f"step {step:6d}:  train {train_l:.4f}  |  val {val_l:.4f}")
-        log_losses(log_writer, step, train_l, val_l)
-        log_f.flush()   # Write to disk immediately. Don't lose data if interrupted.
+    optimizer = build_optimizer(model)
 
-    if step == max_iters:
-        break
+    # ---- Resume from checkpoint if one exists ----
+    start_step = 0
+    ckpt_path  = find_latest_checkpoint()
+    if ckpt_path:
+        print(f"\nFound checkpoint: {ckpt_path}")
+        start_step = load_checkpoint(ckpt_path, model, optimizer)
+        print(f"Resuming from step {start_step}")
+    else:
+        print("\nNo checkpoint found. Starting from scratch.")
 
-    # Save checkpoint periodically.
-    if step > 0 and step % checkpoint_interval == 0:
-        save_checkpoint(step, model, optimizer)
+    # ---- Open CSV log ----
+    log_f, log_writer = init_log(log_file, start_step)
 
-    xb, yb = get_batch("train")
-    _, loss = model(xb, yb)
-    optimizer.zero_grad(set_to_none=True)
-    loss.backward()
-    optimizer.step()
+    # ---- Training loop ----
+    print(f"\n--- Stage 4 training  (steps {start_step} → {max_iters}) ---")
+    for step in range(start_step, max_iters + 1):
 
-# Always save a final checkpoint.
-save_checkpoint(max_iters, model, optimizer)
-log_f.close()
+        # Evaluate and log every eval_interval steps.
+        if step % eval_interval == 0:
+            losses = estimate_loss()
+            train_l = losses["train"].item()
+            val_l   = losses["val"].item()
+            print(f"step {step:6d}:  train {train_l:.4f}  |  val {val_l:.4f}")
+            log_losses(log_writer, step, train_l, val_l)
+            log_f.flush()   # Write to disk immediately. Don't lose data if interrupted.
 
-# ---- Generate sample ----
-seed = torch.tensor([[stoi['\n']]], dtype=torch.long, device=device)
-out  = model.generate(seed, max_new_tokens=300)
-print("\n--- Sample output ---")
-print(decode(out[0].tolist()))
+        if step == max_iters:
+            break
+
+        # Save checkpoint periodically.
+        if step > 0 and step % checkpoint_interval == 0:
+            save_checkpoint(step, model, optimizer)
+
+        lr = get_lr(step)
+        for group in optimizer.param_groups:
+            group["lr"] = lr
+
+        xb, yb = get_batch("train")
+        _, loss = model(xb, yb)
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+        optimizer.step()
+
+    # Always save a final checkpoint.
+    save_checkpoint(max_iters, model, optimizer)
+    log_f.close()
+
+    # ---- Generate sample ----
+    seed = torch.tensor([[stoi['\n']]], dtype=torch.long, device=device)
+    out  = model.generate(seed, max_new_tokens=300)
+    print("\n--- Sample output ---")
+    print(decode(out[0].tolist()))
