@@ -80,6 +80,7 @@ BPE generates real vocabulary words. Char model sounds smoother because it can b
 - `compare.py` — Stage 5, compares char and BPE models (updated with stratified per-source 90/10 split, `--budget equal_chars`, and `tok/s` logging)
 - `model.py` — Stage 6, shared decoder module: batched SDPA, RMSNorm, RoPE, SwiGLU, GQA, QK-Norm, weight tying, KV-cache, and Muon optimizer
 - `train_modern.py` — Stage 6, controlled ablation comparing GPT-2 baseline vs modern GQA (AdamW) vs modern GQA (Muon)
+- `tests/test_model.py` — CPU unit tests for causal masking, KV-cache exactness, GQA KV sizing, RoPE extrapolation, and AdamW/Muon loss drop (runs in GitHub Actions CI)
 - `plot_losses.py` — plots BPC and Stage 4 model-size validation curves (`plots/loss_curves.png`)
 - `plot_attention.py` — attention weight heatmap from Stage 3 checkpoint (`plots/attention.png`)
 - `get_samples.py` — generates Stage 1 and Stage 3 sample outputs
@@ -150,7 +151,8 @@ What the numbers actually show:
 - **KV-cache speedup depends on kernel overhead vs sequence compute.** For `baseline_gpt2`, caching cut 200-token decode time by **4.04x** (`401.6 -> 1,621.6 tok/s`). For the tiny 256-dim modern block at 200 tokens, per-step Python/MPS launch overhead in RoPE + QK-Norm limits the gain to ~1.2x; KV-cache savings scale with sequence length and model width.
 - **Attention sink check.** On `"Hear me, people!"`, mean attention mass on position 0 dropped 31% with QK-Norm + RoPE (`0.1785 -> 0.1230` for AdamW, `0.1360` for Muon), with Layer 1 dropping from `0.1215` to `0.0298–0.0429`.
 
-Reproduce Stage 6:
+Reproduce Stage 6 and run unit tests:
 ```bash
+python -m unittest discover -s tests -v
 python train_modern.py --steps 800 --eval-interval 200 --eval-iters 50
 ```
